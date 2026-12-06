@@ -185,7 +185,7 @@ service cloud.firestore {
       }
 
       match /financeEntries/{entryId} {
-        allow read: if isOwner() || isLeagueMember(leagueId);
+        allow read: if isLeagueAdmin(leagueId);
         allow write: if isLeagueAdmin(leagueId);
       }
 

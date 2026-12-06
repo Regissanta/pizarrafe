@@ -61,6 +61,34 @@ List<String> financePeriodChoices(DateTime date) => [
   financePeriod(DateTime(date.year, date.month + 1)),
 ];
 
+List<String> financePeriodRange(String start, String end) {
+  final first = _financePeriodDate(start);
+  final last = _financePeriodDate(end);
+  if (first == null || last == null || first.isAfter(last)) return [];
+
+  final periods = <String>[];
+  for (
+    var month = DateTime(first.year, first.month);
+    !month.isAfter(DateTime(last.year, last.month));
+    month = DateTime(month.year, month.month + 1)
+  ) {
+    periods.add(financePeriod(month));
+  }
+  return periods;
+}
+
+int financePeriodCount(String start, String end) =>
+    financePeriodRange(start, end).length;
+
+DateTime? _financePeriodDate(String period) {
+  final parts = period.split('-');
+  if (parts.length != 2) return null;
+  final year = int.tryParse(parts[0]);
+  final month = int.tryParse(parts[1]);
+  if (year == null || month == null || month < 1 || month > 12) return null;
+  return DateTime(year, month);
+}
+
 String financePeriodLabel(String period) {
   final parts = period.split('-');
   if (parts.length != 2) return period;

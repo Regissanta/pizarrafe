@@ -2,12 +2,13 @@ import 'dart:convert';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:liga_pizarra/finance.dart';
 import 'package:liga_pizarra/league_backend.dart';
+import 'package:liga_pizarra/local_backup.dart';
 import 'package:liga_pizarra/main.dart';
 
 void main() {
@@ -44,6 +45,57 @@ void main() {
   test('finance month choices show this month and the next month', () {
     expect(financePeriodChoices(DateTime(2026, 11)), ['2026-11', '2026-12']);
     expect(financePeriodChoices(DateTime(2026, 12)), ['2026-12', '2027-01']);
+    expect(financePeriodRange('2026-11', '2027-01'), [
+      '2026-11',
+      '2026-12',
+      '2027-01',
+    ]);
+    expect(financePeriodCount('2026-11', '2027-01'), 3);
+    expect(financePeriodCount('2027-01', '2026-11'), 0);
+  });
+
+  test(
+    'encrypted backups hide finance data and require the password',
+    () async {
+      const secretDescription = 'aporte confidencial de Ana';
+      final content = await LocalBackup.encodeFull(
+        players: [
+          {'id': 'p1', 'name': 'Ana'},
+        ],
+        games: const [],
+        financeEntries: [
+          {'id': 'payment-1', 'description': secretDescription, 'amount': 300},
+        ],
+        monthlyDues: 300,
+        contributionName: 'Aportante privado',
+        password: '1025',
+      );
+
+      expect(content, isNot(contains(secretDescription)));
+      expect(content, isNot(contains('Aportante privado')));
+      final restored = await LocalBackup.decodeFullWithPassword(
+        content,
+        password: '1025',
+      );
+      expect(restored.financeEntries.single['description'], secretDescription);
+      expect(restored.contributionName, 'Aportante privado');
+      await expectLater(
+        LocalBackup.decodeFullWithPassword(content, password: 'wrong'),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test('finance-only backups cannot be exported as plaintext', () {
+    expect(
+      () => LocalBackup.encode(
+        type: 'payments',
+        records: [
+          {'id': 'payment-1'},
+        ],
+      ),
+      throwsArgumentError,
+    );
   });
 
   test('player game stats keep steals, turnovers, and blocks distinct', () {
@@ -155,6 +207,28 @@ void main() {
     },
   );
 
+  test('a no-stat substitution can exclude the outgoing player', () {
+    final game = Game(
+      id: 'game-no-stat-sub',
+      home: 'Local',
+      away: 'Visitante',
+      homePlayers: ['p1'],
+      awayPlayers: ['p2'],
+      mode: 'time',
+      target: 21,
+      durationSeconds: 600,
+      startedAt: DateTime(2026, 1, 1),
+    );
+
+    expect(game.substitute('home', 'p1', 'p3', countAppearance: false), isTrue);
+    game.recordResultPlayers();
+
+    expect(game.homePlayers, ['p3']);
+    expect(game.activeHomePlayers, ['p3']);
+    expect(game.resultPlayerIds, contains('p3'));
+    expect(game.resultPlayerIds, isNot(contains('p1')));
+  });
+
   test('a point cannot be removed from a player outside the team roster', () {
     final game = Game(
       id: 'game-1',
@@ -253,18 +327,109 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Registrar jugador'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'Juan Pérez');
+    await tester.enterText(find.byType(TextField).first, 'Juan Pérez');
+    await tester.enterText(find.byType(TextField).last, '23');
     await tester.tap(find.text('Guardar jugador'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Juan Pérez'), findsOneWidget);
+    expect(find.text('#23 · Juan Pérez'), findsOneWidget);
+  });
+
+  testWidgets('visitor is excluded from dues and can be linked to a visit', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = FakeLeagueBackend();
+    await tester.pumpWidget(LigaApp(backend: backend));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Miembro').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agregar'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Luis Visitante');
+    await tester.enterText(find.byType(TextField).last, '14');
+    await tester.tap(find.text('Jugador visitante'));
+    await tester.tap(find.text('Guardar jugador'));
+    await tester.pumpAndSettle();
+
+    expect(backend.savedPlayers.single['isVisitor'], isTrue);
+
+    await tester.tap(find.text('Finanzas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Finanzas protegidas'), findsNothing);
+
+    await tester.tap(find.text('Registrar pago de VISITAS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sin jugador asignado'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('#14 · Luis Visitante').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '50');
+    await tester.tap(find.text('Guardar movimiento'));
+    await tester.pumpAndSettle();
+
+    expect(
+      backend.savedFinanceEntries.single['memberId'],
+      backend.savedPlayers.single['id'],
+    );
+    expect(backend.savedFinanceEntries.single['memberName'], 'Luis Visitante');
+    await tester.drag(
+      find.byKey(const ValueKey('finance-page')),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No hay miembros registrados'), findsOneWidget);
+  });
+
+  testWidgets('only league administrators can view finance details', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = FakeLeagueBackend(
+      role: 'viewer',
+      financeEntries: [
+        {
+          'id': 'private-entry',
+          'kind': 'expense',
+          'amount': 100,
+          'description': 'Gasto confidencial',
+          'date': DateTime.now().toIso8601String(),
+        },
+      ],
+    );
+    await tester.pumpWidget(LigaApp(backend: backend));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Finanzas'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Finanzas solo para administradores'), findsOneWidget);
+    expect(find.text('Gasto confidencial'), findsNothing);
+    expect(backend.financeWatchCount, 0);
+  });
+
+  testWidgets('league administrators can view finance without a password', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = FakeLeagueBackend(role: 'admin');
+    await tester.pumpWidget(LigaApp(backend: backend));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Finanzas'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Finanzas solo para administradores'), findsNothing);
+    expect(find.text('Registrar pago de VISITAS'), findsOneWidget);
+    expect(backend.financeWatchCount, 1);
   });
 
   testWidgets('administrator can edit player name without losing statistics', (
     tester,
   ) async {
     final players = [
-      {'id': 'player-1', 'name': 'Juan Pérez'},
+      {'id': 'player-1', 'name': 'Juan Pérez', 'number': '23'},
     ];
     final game = {
       'id': 'game-rename',
@@ -299,14 +464,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Editar jugador'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, 'Juan Actualizado');
+    await tester.enterText(find.byType(TextField).first, 'Juan Actualizado');
     await tester.tap(find.text('Guardar cambios'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Juan Actualizado'), findsOneWidget);
+    expect(find.text('#23 · Juan Actualizado'), findsOneWidget);
     expect(find.text('Juan Pérez'), findsNothing);
     expect(find.textContaining('12 pts'), findsOneWidget);
     expect(backend.savedPlayers.single['name'], 'Juan Actualizado');
+    expect(backend.savedPlayers.single['number'], '23');
     expect(backend.savedGames.single['lines'].single['points'], 12);
   });
 
@@ -331,9 +497,9 @@ void main() {
       'running': false,
       'finished': true,
       'lines': [
-        {'playerId': 'p0', 'assists': 10},
-        {'playerId': 'p1', 'assists': 18},
-        {'playerId': 'p2', 'assists': 7},
+        {'playerId': 'p0', 'points': 4, 'assists': 10},
+        {'playerId': 'p1', 'points': 8, 'assists': 18},
+        {'playerId': 'p2', 'points': 10, 'assists': 7},
       ],
     };
     SharedPreferences.setMockInitialValues({
@@ -357,12 +523,25 @@ void main() {
 
     expect(find.text('18'), findsOneWidget);
     expect(find.text('Jugador 1'), findsWidgets);
-    expect(find.text('Jugador 0'), findsOneWidget);
+    expect(find.text('Jugador 0'), findsWidgets);
     expect(
       tester.getTopLeft(find.text('Jugador 1')).dy,
-      lessThan(tester.getTopLeft(find.text('Jugador 0')).dy),
+      lessThan(tester.getTopLeft(find.text('Jugador 0').last).dy),
     );
     expect(find.text('Jugador 9'), findsOneWidget);
+
+    await tester.tap(find.text('Asistencias'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Promedio por Partidos'));
+    await tester.pumpAndSettle();
+    expect(find.text('10.0'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Jugador 2')).dy,
+      lessThan(tester.getTopLeft(find.text('Jugador 1')).dy),
+    );
+    await tester.tap(find.text('ESTADÍSTICAS INDIVIDUALES'));
+    await tester.pumpAndSettle();
+    expect(find.text('PROM./PJ'), findsOneWidget);
 
     await tester.tap(find.text('Compañeros'));
     await tester.pumpAndSettle();
@@ -531,6 +710,12 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Sustituir Jugador 0').first);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('¿Contar este partido en sus estadísticas?'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Contar partido'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Jugador 10').last);
     await tester.pumpAndSettle();
@@ -723,7 +908,11 @@ void main() {
   ) async {
     final players = List.generate(
       10,
-      (index) => {'id': 'p$index', 'name': 'Jugador $index'},
+      (index) => {
+        'id': 'p$index',
+        'name': 'Jugador $index',
+        'number': '${index + 10}',
+      },
     );
     SharedPreferences.setMockInitialValues({'players': jsonEncode(players)});
     final backend = FakeLeagueBackend(players: players);
@@ -732,7 +921,14 @@ void main() {
     await startGameFromSheet(tester);
     backend.syncGate = Completer<void>();
 
-    for (var score = 0; score < 7; score++) {
+    await tester.ensureVisible(find.text('+3').first);
+    await tester.tap(find.text('+3').first);
+    await tester.pumpAndSettle();
+    expect(find.text('#10 · Jugador 0'), findsWidgets);
+    await tester.tap(find.text('#10 · Jugador 0').last);
+    await tester.pumpAndSettle();
+
+    for (var score = 0; score < 6; score++) {
       await tester.ensureVisible(find.text('+3').first);
       await tester.tap(find.text('+3').first);
       await tester.pumpAndSettle();
@@ -928,8 +1124,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
+    final duesStartPeriod = financePeriod(DateTime.now());
     final players = [
-      {'id': 'p1', 'name': 'Ana Pérez'},
+      {'id': 'p1', 'name': 'Ana Pérez', 'duesStartPeriod': duesStartPeriod},
     ];
     final backend = FakeLeagueBackend(players: players);
     await tester.pumpWidget(LigaApp(backend: backend));
@@ -993,7 +1190,12 @@ void main() {
     expect(backend.savedFinanceEntries.last['description'], 'Cancha Central');
     await tester.dragFrom(const Offset(200, 400), const Offset(0, -500));
     await tester.pumpAndSettle();
-    expect(find.text('Mantenimiento de cancha'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.textContaining('Cancha Central'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.textContaining('Mantenimiento de cancha'), findsWidgets);
     expect(find.textContaining('Cancha Central'), findsWidgets);
     expect(find.text('-RD\$ 500'), findsWidgets);
   });
@@ -1086,11 +1288,6 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.textContaining('RD\$ 450 POR JUGADOR'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.byTooltip('Configuración de finanzas'),
-      -200,
-      scrollable: find.byType(Scrollable).first,
-    );
     await tester.tap(find.byTooltip('Configuración de finanzas'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).first, '750');
@@ -1099,6 +1296,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.teamFoulLimit, 7);
 
+    await tester.scrollUntilVisible(
+      find.text('Registrar cuota'),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('Registrar cuota'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Cuota de RD\$ 750'), findsOneWidget);
@@ -1186,17 +1388,14 @@ void main() {
     await tester.tap(find.text('Finanzas'));
     await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(
-      find.text('Compartir pagos por WhatsApp'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Compartir pagos por WhatsApp'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.byTooltip('Enviar estado por WhatsApp'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
+    final financeList = find.byKey(const ValueKey('finance-page'));
+    for (var index = 0; index < 8; index++) {
+      if (find.byTooltip('Enviar estado por WhatsApp').evaluate().isNotEmpty) {
+        break;
+      }
+      await tester.drag(financeList, const Offset(0, -500));
+      await tester.pumpAndSettle();
+    }
     expect(find.byTooltip('Enviar estado por WhatsApp'), findsOneWidget);
   });
 
@@ -1321,6 +1520,7 @@ class FakeLeagueBackend implements LeagueBackend {
   Map<String, dynamic>? _activeGame;
   int monthlyDues;
   int teamFoulLimit = 8;
+  int financeWatchCount = 0;
   String contributionName = '';
   bool failFinish = false;
   Completer<void>? syncGate;
@@ -1403,15 +1603,24 @@ class FakeLeagueBackend implements LeagueBackend {
   Stream<List<Map<String, dynamic>>> watchAvailableLeagues(
     String uid,
     bool isOwner,
-  ) => Stream.value([
-    {
-      'id': 'main',
-      'name': 'Liga La Fe',
-      'role': isOwner ? 'owner' : 'viewer',
-      'monthlyDues': monthlyDues,
-      'teamFoulLimit': teamFoulLimit,
-    },
-  ]);
+  ) {
+    final user = _users.where((user) => user['uid'] == uid);
+    final role =
+        isOwner
+            ? 'owner'
+            : user.isEmpty
+            ? 'viewer'
+            : user.first['role'] as String;
+    return Stream.value([
+      {
+        'id': 'main',
+        'name': 'Liga La Fe',
+        'role': role,
+        'monthlyDues': monthlyDues,
+        'teamFoulLimit': teamFoulLimit,
+      },
+    ]);
+  }
 
   @override
   Stream<List<Map<String, dynamic>>> watchLeagueMembers(String leagueId) =>
@@ -1463,12 +1672,14 @@ class FakeLeagueBackend implements LeagueBackend {
       Stream.value(_activeGame);
 
   @override
-  Stream<List<Map<String, dynamic>>> watchFinanceEntries(String leagueId) =>
-      Stream.multi((controller) {
-        controller.add(_financeEntries);
-        final subscription = _financeEvents.stream.listen(controller.add);
-        controller.onCancel = subscription.cancel;
-      });
+  Stream<List<Map<String, dynamic>>> watchFinanceEntries(String leagueId) {
+    financeWatchCount++;
+    return Stream.multi((controller) {
+      controller.add(_financeEntries);
+      final subscription = _financeEvents.stream.listen(controller.add);
+      controller.onCancel = subscription.cancel;
+    });
+  }
 
   @override
   Future<void> changeRole(String leagueId, String uid, String role) async {

@@ -3,7 +3,8 @@ import 'dart:convert';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,6 +12,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'finance.dart';
 import 'firebase_web_options.dart';
 import 'league_backend.dart';
+import 'local_backup.dart';
+import 'tournament_ui.dart';
 
 const _background = Color(0xFF0B1020);
 const _surface = Color(0xFF151D31);
@@ -21,6 +24,8 @@ const _defaultMonthlyDues = 300;
 const _contributionPledge = 2000;
 const _legacyCarlosContributionId = 'carlos-figuereo';
 const _leagueContributionId = 'league-contribution';
+const _legacyDuesStartPeriod = '2026-11';
+const _financePassword = '1025';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,22 +41,171 @@ Future<void> main() async {
     await Firebase.initializeApp(
       options: kIsWeb ? FirebaseWebOptions.current : null,
     );
-    runApp(const LigaApp());
+    runApp(const AppModeSelector());
   } catch (error) {
     runApp(_FirebaseSetupApp(error: error));
   }
 }
 
+class AppModeSelector extends StatefulWidget {
+  const AppModeSelector({super.key});
+
+  @override
+  State<AppModeSelector> createState() => _AppModeSelectorState();
+}
+
+class _AppModeSelectorState extends State<AppModeSelector> {
+  String? _mode;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    debugShowCheckedModeBanner: false,
+    title: 'PizarraFe',
+    theme: ThemeData(
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: _background,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: _orange,
+        brightness: Brightness.dark,
+        surface: _surface,
+      ),
+      useMaterial3: true,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: _background,
+        foregroundColor: Colors.white,
+      ),
+    ),
+    home: switch (_mode) {
+      'league' => LigaApp(onExit: () => setState(() => _mode = null)),
+      'tournament' => TournamentModule(
+        onExit: () => setState(() => _mode = null),
+      ),
+      _ => _ModeSelectionScreen(
+        onSelect: (mode) => setState(() => _mode = mode),
+      ),
+    },
+  );
+}
+
+class _ModeSelectionScreen extends StatelessWidget {
+  const _ModeSelectionScreen({required this.onSelect});
+
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text(
+        'PizarraFe',
+        style: TextStyle(fontWeight: FontWeight.w900),
+      ),
+    ),
+    body: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(24),
+          children: [
+            const Icon(Icons.sports_basketball, size: 68, color: _orange),
+            const SizedBox(height: 12),
+            const Text(
+              '¿Qué deseas administrar?',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 24),
+            _ModeOption(
+              icon: Icons.groups,
+              color: _blue,
+              title: 'Ligas',
+              subtitle: 'Continuar con equipos, partidos y estadísticas.',
+              onTap: () => onSelect('league'),
+            ),
+            const SizedBox(height: 12),
+            _ModeOption(
+              icon: Icons.emoji_events,
+              color: _orange,
+              title: 'Torneos',
+              subtitle:
+                  'Administrar torneos, plantillas, calendario y playoffs.',
+              onTap: () => onSelect('tournament'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ModeOption extends StatelessWidget {
+  const _ModeOption({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    color: _surface,
+    child: ListTile(
+      contentPadding: const EdgeInsets.all(16),
+      leading: CircleAvatar(
+        backgroundColor: color.withValues(alpha: .16),
+        child: Icon(icon, color: color),
+      ),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(subtitle, style: const TextStyle(color: _muted)),
+      ),
+      trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+      onTap: onTap,
+    ),
+  );
+}
+
 class Player {
-  Player({required this.id, required this.name});
+  Player({
+    required this.id,
+    required this.name,
+    this.number = '',
+    this.isVisitor = false,
+    String? duesStartPeriod,
+  }) : duesStartPeriod = duesStartPeriod ?? financePeriod(DateTime.now());
 
   final String id;
   final String name;
+  final String number;
+  final bool isVisitor;
+  final String duesStartPeriod;
 
-  Map<String, dynamic> toJson() => {'id': id, 'name': name};
+  String get displayName => number.isEmpty ? name : '#$number · $name';
 
-  factory Player.fromJson(Map<String, dynamic> json) =>
-      Player(id: json['id'] as String, name: json['name'] as String);
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'number': number,
+    'isVisitor': isVisitor,
+    'duesStartPeriod': duesStartPeriod,
+  };
+
+  factory Player.fromJson(Map<String, dynamic> json) => Player(
+    id: json['id'] as String,
+    name: json['name'] as String,
+    number: json['number'] as String? ?? '',
+    isVisitor: json['isVisitor'] as bool? ?? false,
+    duesStartPeriod:
+        json['duesStartPeriod'] as String? ?? _legacyDuesStartPeriod,
+  );
 }
 
 class PlayerLine {
@@ -76,6 +230,16 @@ class PlayerLine {
   int turnovers;
   int blocks;
   int personalFouls;
+
+  bool get hasRecordedStatistics =>
+      points > 0 ||
+      rebounds > 0 ||
+      assists > 0 ||
+      threes > 0 ||
+      steals > 0 ||
+      turnovers > 0 ||
+      blocks > 0 ||
+      personalFouls > 0;
 
   Map<String, dynamic> toJson() => {
     'playerId': playerId,
@@ -158,7 +322,12 @@ class Game {
   List<String> activePlayersFor(String team) =>
       team == 'home' ? activeHomePlayers : activeAwayPlayers;
 
-  bool substitute(String team, String outgoingId, String incomingId) {
+  bool substitute(
+    String team,
+    String outgoingId,
+    String incomingId, {
+    bool countAppearance = true,
+  }) {
     if (team != 'home' && team != 'away' || outgoingId == incomingId) {
       return false;
     }
@@ -171,6 +340,7 @@ class Game {
       return false;
     }
     if (!teamPlayers.contains(incomingId)) teamPlayers.add(incomingId);
+    if (!countAppearance) teamPlayers.remove(outgoingId);
     active[active.indexOf(outgoingId)] = incomingId;
     return true;
   }
@@ -285,9 +455,10 @@ class _TeammateRecord {
 }
 
 class LigaApp extends StatefulWidget {
-  const LigaApp({super.key, this.backend});
+  const LigaApp({super.key, this.backend, this.onExit});
 
   final LeagueBackend? backend;
+  final VoidCallback? onExit;
 
   @override
   State<LigaApp> createState() => _LigaAppState();
@@ -336,6 +507,27 @@ class _LigaAppState extends State<LigaApp> {
   int _tab = 0;
   String _selectedFinancePeriod = financePeriod(DateTime.now());
 
+  List<String> get _availableFinancePeriods {
+    final now = DateTime.now();
+    var first = financePeriod(now);
+    var last = financePeriod(DateTime(now.year, now.month + 1));
+
+    void include(String period) {
+      if (financePeriodRange(period, period).isEmpty) return;
+      if (period.compareTo(first) < 0) first = period;
+      if (period.compareTo(last) > 0) last = period;
+    }
+
+    for (final player in players.where((player) => !player.isVisitor)) {
+      include(player.duesStartPeriod);
+    }
+    for (final entry in financeEntries) {
+      include(entry.period);
+    }
+    include(_selectedFinancePeriod);
+    return financePeriodRange(first, last);
+  }
+
   bool get _canWrite => _isOwner || _selectedLeagueRole == 'admin';
   bool get _isOwner => _profile?['role'] == 'owner';
   int get _monthlyDues {
@@ -375,6 +567,15 @@ class _LigaAppState extends State<LigaApp> {
     }
     return 'Liga';
   }
+
+  Widget? _modeBackButton() =>
+      widget.onExit == null
+          ? null
+          : IconButton(
+            tooltip: 'Volver a selección',
+            onPressed: widget.onExit,
+            icon: const Icon(Icons.arrow_back),
+          );
 
   bool get _cloudLoaded =>
       _profileLoaded &&
@@ -516,11 +717,20 @@ class _LigaAppState extends State<LigaApp> {
                     : leagues.isEmpty
                     ? null
                     : leagues.first['id'] as String;
+            final nextLeague = leagues.where(
+              (league) => league['id'] == nextId,
+            );
+            final nextRole =
+                nextLeague.isEmpty ? null : nextLeague.first['role'] as String?;
+            final roleChanged =
+                nextId == _selectedLeagueId && nextRole != _selectedLeagueRole;
             setState(() {
               _availableLeagues = leagues;
               _leagueOptionsLoaded = true;
             });
-            if (nextId != _selectedLeagueId) _selectLeague(nextId);
+            if (nextId != _selectedLeagueId || roleChanged) {
+              _selectLeague(nextId);
+            }
             _finishCloudLoadIfReady();
           }, onError: (Object error) => _reportCloudError(error, fatal: true));
     } catch (error) {
@@ -549,7 +759,7 @@ class _LigaAppState extends State<LigaApp> {
       _playersLoaded = leagueId == null;
       _gamesLoaded = leagueId == null;
       _activeGameLoaded = leagueId == null;
-      _financeLoaded = leagueId == null;
+      _financeLoaded = leagueId == null || !_canWrite;
       _migrationStarted = false;
       _startupStateHandled = false;
       _localLoaded = false;
@@ -607,18 +817,20 @@ class _LigaAppState extends State<LigaApp> {
       });
       _finishCloudLoadIfReady();
     }, onError: (Object error) => _reportCloudError(error, fatal: true));
-    _financeSubscription = _backend.watchFinanceEntries(leagueId).listen((
-      data,
-    ) {
-      if (!mounted || _selectedLeagueId != leagueId) return;
-      setState(() {
-        financeEntries =
-            data.map(FinanceEntry.fromJson).toList()
-              ..sort((a, b) => b.date.compareTo(a.date));
-        _financeLoaded = true;
-      });
-      _finishCloudLoadIfReady();
-    }, onError: (Object error) => _reportCloudError(error, fatal: true));
+    if (_canWrite) {
+      _financeSubscription = _backend.watchFinanceEntries(leagueId).listen((
+        data,
+      ) {
+        if (!mounted || _selectedLeagueId != leagueId) return;
+        setState(() {
+          financeEntries =
+              data.map(FinanceEntry.fromJson).toList()
+                ..sort((a, b) => b.date.compareTo(a.date));
+          _financeLoaded = true;
+        });
+        _finishCloudLoadIfReady();
+      }, onError: (Object error) => _reportCloudError(error, fatal: true));
+    }
   }
 
   Future<void> _loadLocalForLeague(String? leagueId) async {
@@ -838,15 +1050,18 @@ class _LigaAppState extends State<LigaApp> {
     });
   }
 
-  Future<void> _addPlayer(String name) async {
+  Future<void> _addPlayer(String name, String number, bool isVisitor) async {
     if (!_canWrite) return;
     final cleanName = name.trim();
-    if (cleanName.isEmpty) return;
+    final cleanNumber = number.trim();
+    if (cleanName.isEmpty || cleanNumber.isEmpty) return;
     setState(
       () => players.add(
         Player(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
           name: cleanName,
+          number: cleanNumber,
+          isVisitor: isVisitor,
         ),
       ),
     );
@@ -1098,7 +1313,7 @@ class _LigaAppState extends State<LigaApp> {
                           leading: const CircleAvatar(
                             child: Icon(Icons.person),
                           ),
-                          title: Text(player?.name ?? 'Jugador'),
+                          title: Text(player?.displayName ?? 'Jugador'),
                           subtitle: Text('PTS $points · 3PT $threes'),
                           onTap:
                               () => Navigator.pop(context, (
@@ -1153,6 +1368,7 @@ class _LigaAppState extends State<LigaApp> {
       monthlyDues: _monthlyDues,
       members:
           players
+              .where((player) => !player.isVisitor)
               .map(
                 (player) => (
                   name: player.name,
@@ -1211,9 +1427,18 @@ class _LigaAppState extends State<LigaApp> {
       ),
       home:
           !_localLoaded || !_authResolved
-              ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+              ? Scaffold(
+                appBar:
+                    widget.onExit == null
+                        ? null
+                        : AppBar(
+                          leading: _modeBackButton(),
+                          title: const Text('Ligas'),
+                        ),
+                body: const Center(child: CircularProgressIndicator()),
+              )
               : _identity == null
-              ? _AuthPage(backend: _backend)
+              ? _AuthPage(backend: _backend, onExit: widget.onExit)
               : _cloudError != null
               ? _cloudFailureScreen()
               : !_cloudLoaded
@@ -1224,6 +1449,7 @@ class _LigaAppState extends State<LigaApp> {
               ? _noLeagueScreen()
               : Scaffold(
                 appBar: AppBar(
+                  leading: _modeBackButton(),
                   title: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1246,6 +1472,12 @@ class _LigaAppState extends State<LigaApp> {
                     ],
                   ),
                   actions: [
+                    if (_tab == 4 && _canWrite)
+                      IconButton(
+                        tooltip: 'Configuración de finanzas',
+                        onPressed: _editFinanceSettings,
+                        icon: const Icon(Icons.settings_outlined),
+                      ),
                     if (activeGame != null)
                       Padding(
                         padding: const EdgeInsets.only(right: 14),
@@ -1274,8 +1506,11 @@ class _LigaAppState extends State<LigaApp> {
                 ),
                 bottomNavigationBar: NavigationBar(
                   selectedIndex: _tab,
-                  onDestinationSelected:
-                      (index) => setState(() => _tab = index),
+                  onDestinationSelected: (index) {
+                    setState(() {
+                      _tab = index;
+                    });
+                  },
                   backgroundColor: _surface,
                   indicatorColor: _orange.withValues(alpha: .18),
                   destinations: const [
@@ -1315,6 +1550,10 @@ class _LigaAppState extends State<LigaApp> {
   }
 
   Widget _cloudLoadingScreen() => Scaffold(
+    appBar:
+        widget.onExit == null
+            ? null
+            : AppBar(leading: _modeBackButton(), title: const Text('Ligas')),
     body: Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
@@ -1335,6 +1574,10 @@ class _LigaAppState extends State<LigaApp> {
   );
 
   Widget _cloudFailureScreen() => Scaffold(
+    appBar:
+        widget.onExit == null
+            ? null
+            : AppBar(leading: _modeBackButton(), title: const Text('Ligas')),
     body: Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
@@ -1361,6 +1604,10 @@ class _LigaAppState extends State<LigaApp> {
   );
 
   Widget _accountErrorScreen() => Scaffold(
+    appBar:
+        widget.onExit == null
+            ? null
+            : AppBar(leading: _modeBackButton(), title: const Text('Ligas')),
     body: Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
@@ -1445,7 +1692,7 @@ class _LigaAppState extends State<LigaApp> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
-          value: _selectedLeagueId,
+          initialValue: _selectedLeagueId,
           decoration: const InputDecoration(
             labelText: 'Liga activa',
             border: OutlineInputBorder(),
@@ -1610,7 +1857,7 @@ class _LigaAppState extends State<LigaApp> {
   }
 
   Widget _noLeagueScreen() => Scaffold(
-    appBar: AppBar(title: const Text('PIZARRAFE')),
+    appBar: AppBar(leading: _modeBackButton(), title: const Text('PIZARRAFE')),
     body: Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -2340,7 +2587,7 @@ class _LigaAppState extends State<LigaApp> {
                     final player = _player(id);
                     return ListTile(
                       leading: const CircleAvatar(child: Icon(Icons.person)),
-                      title: Text(player?.name ?? 'Jugador'),
+                      title: Text(player?.displayName ?? 'Jugador'),
                       onTap: () => Navigator.pop(context, id),
                     );
                   }),
@@ -2394,7 +2641,7 @@ class _LigaAppState extends State<LigaApp> {
                     final player = _player(id);
                     return ListTile(
                       leading: const CircleAvatar(child: Icon(Icons.person)),
-                      title: Text(player?.name ?? 'Jugador'),
+                      title: Text(player?.displayName ?? 'Jugador'),
                       onTap: () => Navigator.pop(context, id),
                     );
                   }),
@@ -2430,8 +2677,40 @@ class _LigaAppState extends State<LigaApp> {
       );
       return;
     }
+    final outgoingName = _player(outgoingId)?.displayName ?? 'Jugador';
+    final canExcludeFromStatistics =
+        !game.lines.any((line) => line.hasRecordedStatistics);
+    final countAppearance = await showDialog<bool>(
+      context: _navigatorKey.currentContext!,
+      builder:
+          (context) => AlertDialog(
+            title: const Text('¿Contar este partido en sus estadísticas?'),
+            content: Text(
+              canExcludeFromStatistics
+                  ? '¿Se contará el partido de $outgoingName? Si eliges no, no se registrará como partido jugado.'
+                  : 'Este partido ya tiene estadísticas registradas. '
+                      '$outgoingName contará como participante.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar'),
+              ),
+              if (canExcludeFromStatistics)
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('No contar'),
+                ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Contar partido'),
+              ),
+            ],
+          ),
+    );
+    if (!mounted || countAppearance == null || activeGame != game) return;
     final overlayContext = _navigatorKey.currentContext;
-    if (overlayContext == null) return;
+    if (overlayContext == null || !overlayContext.mounted) return;
     final incomingId = await showModalBottomSheet<String>(
       context: overlayContext,
       backgroundColor: _surface,
@@ -2456,7 +2735,7 @@ class _LigaAppState extends State<LigaApp> {
                       leading: const CircleAvatar(
                         child: Icon(Icons.person_add),
                       ),
-                      title: Text(player.name),
+                      title: Text(player.displayName),
                       onTap: () => Navigator.pop(context, player.id),
                     ),
                   ),
@@ -2466,7 +2745,12 @@ class _LigaAppState extends State<LigaApp> {
           ),
     );
     if (incomingId == null || activeGame != game) return;
-    if (!game.substitute(team, outgoingId, incomingId)) {
+    if (!game.substitute(
+      team,
+      outgoingId,
+      incomingId,
+      countAppearance: countAppearance,
+    )) {
       throw StateError('No se pudo completar la sustitución.');
     }
     setState(() {});
@@ -2476,6 +2760,13 @@ class _LigaAppState extends State<LigaApp> {
   Widget _teamStats(Game game, String team, Color color) {
     final ids = team == 'home' ? game.homePlayers : game.awayPlayers;
     final name = team == 'home' ? game.home : game.away;
+    final teamFouls = _teamFouls(game, team);
+    final foulColor =
+        teamFouls >= _teamFoulLimit
+            ? Colors.redAccent
+            : teamFouls >= _teamFoulLimit - 2
+            ? _orange
+            : _muted;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -2497,14 +2788,43 @@ class _LigaAppState extends State<LigaApp> {
               style: TextStyle(color: _muted),
             )
           else
-            Text(
-              'Faltas de equipo: ${_teamFouls(game, team)} / $_teamFoulLimit',
-              style: TextStyle(
-                color:
-                    _teamFouls(game, team) >= _teamFoulLimit ? _orange : _muted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
+            Row(
+              children: [
+                Icon(Icons.sports, color: foulColor, size: 15),
+                const SizedBox(width: 5),
+                Text(
+                  'FALTAS COLECTIVAS: $teamFouls / $_teamFoulLimit',
+                  style: TextStyle(
+                    color: foulColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                if (teamFouls >= _teamFoulLimit)
+                  const Expanded(
+                    child: Text(
+                      ' · TIROS LIBRES',
+                      style: TextStyle(
+                        color: Colors.redAccent,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  )
+                else if (teamFouls == _teamFoulLimit - 1)
+                  const Expanded(
+                    child: Text(
+                      ' · A UNA DEL LÍMITE',
+                      style: TextStyle(
+                        color: _orange,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
             ),
           const SizedBox(height: 6),
           ...ids.map((id) => _playerLiveRow(id, team)),
@@ -2526,13 +2846,13 @@ class _LigaAppState extends State<LigaApp> {
             children: [
               Expanded(
                 child: Text(
-                  '${player?.name ?? 'Jugador'}${active ? '' : ' · En banca'}',
+                  '${player?.displayName ?? 'Jugador'}${active ? '' : ' · En banca'}',
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
               if (active && _canWrite)
                 IconButton(
-                  tooltip: 'Sustituir ${player?.name ?? 'jugador'}',
+                  tooltip: 'Sustituir ${player?.displayName ?? 'jugador'}',
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(
                     minWidth: 32,
@@ -2789,10 +3109,11 @@ class _LigaAppState extends State<LigaApp> {
                             ),
                           ),
                           title: Text(
-                            player.name,
+                            player.displayName,
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                           subtitle: Text(
+                            '${player.isVisitor ? 'VISITANTE · ' : ''}'
                             '${total.games} PJ  ·  ${total.wins} G  ·  ${total.losses} P'
                             '   |   ${total.points} pts · ${total.rebounds} reb · ${total.assists} ast · ${total.steals} ROB · ${total.turnovers} TO · ${total.blocks} BLK · ${total.personalFouls} FP',
                             style: const TextStyle(color: _muted, fontSize: 12),
@@ -2835,30 +3156,60 @@ class _LigaAppState extends State<LigaApp> {
     if (!_canWrite) return;
     final overlayContext = _navigatorKey.currentContext;
     if (overlayContext == null) return;
-    final name = await showModalBottomSheet<String>(
+    final playerData = await showModalBottomSheet<
+      ({String name, String number, bool isVisitor})
+    >(
       context: overlayContext,
       isScrollControlled: true,
       backgroundColor: _surface,
       builder: (_) => const _AddPlayerSheet(),
     );
-    if (name != null) await _addPlayer(name);
+    if (playerData != null) {
+      await _addPlayer(
+        playerData.name,
+        playerData.number,
+        playerData.isVisitor,
+      );
+    }
   }
 
   Future<void> _editPlayer(Player player) async {
     if (!_canWrite) return;
     final overlayContext = _navigatorKey.currentContext;
     if (overlayContext == null) return;
-    final name = await showModalBottomSheet<String>(
+    final playerData = await showModalBottomSheet<
+      ({String name, String number, bool isVisitor})
+    >(
       context: overlayContext,
       isScrollControlled: true,
       backgroundColor: _surface,
-      builder: (_) => _AddPlayerSheet(initialName: player.name, editing: true),
+      builder:
+          (_) => _AddPlayerSheet(
+            initialName: player.name,
+            initialNumber: player.number,
+            initialIsVisitor: player.isVisitor,
+            editing: true,
+          ),
     );
-    if (name == null || name == player.name) return;
+    if (playerData == null ||
+        (playerData.name == player.name &&
+            playerData.number == player.number &&
+            playerData.isVisitor == player.isVisitor)) {
+      return;
+    }
     setState(() {
       final index = players.indexWhere((item) => item.id == player.id);
       if (index >= 0) {
-        players[index] = Player(id: player.id, name: name);
+        players[index] = Player(
+          id: player.id,
+          name: playerData.name,
+          number: playerData.number,
+          isVisitor: playerData.isVisitor,
+          duesStartPeriod:
+              playerData.isVisitor == player.isVisitor
+                  ? player.duesStartPeriod
+                  : financePeriod(DateTime.now()),
+        );
       }
     });
     await _save();
@@ -2943,6 +3294,32 @@ class _LigaAppState extends State<LigaApp> {
             entry.period == period,
       )
       .fold(0, (total, entry) => total + entry.amount);
+
+  int _receivedForMemberThrough(
+    String memberId,
+    String startPeriod,
+    String endPeriod,
+  ) => financeEntries
+      .where(
+        (entry) =>
+            entry.kind == 'dues' &&
+            entry.memberId == memberId &&
+            entry.period.compareTo(startPeriod) >= 0 &&
+            entry.period.compareTo(endPeriod) <= 0,
+      )
+      .fold(0, (total, entry) => total + entry.amount);
+
+  List<MapEntry<DateTime, List<FinanceEntry>>> _financeEntriesByDate(
+    Iterable<FinanceEntry> entries,
+  ) {
+    final grouped = <DateTime, List<FinanceEntry>>{};
+    for (final entry in entries) {
+      final date = DateTime(entry.date.year, entry.date.month, entry.date.day);
+      grouped.putIfAbsent(date, () => []).add(entry);
+    }
+    final dates = grouped.keys.toList()..sort((a, b) => b.compareTo(a));
+    return [for (final date in dates) MapEntry(date, grouped[date]!)];
+  }
 
   int _receivedForContribution(String period) => financeEntries
       .where(
@@ -3100,9 +3477,13 @@ class _LigaAppState extends State<LigaApp> {
       builder:
           (_) => _FinanceEntrySheet(
             kind: kind,
-            players: players,
+            players:
+                kind == 'dues'
+                    ? players.where((player) => !player.isVisitor).toList()
+                    : players,
             monthlyDues: _monthlyDues,
             period: _selectedFinancePeriod,
+            periods: _availableFinancePeriods,
             financeEntries: financeEntries,
             contributionName: _contributionName,
             contributionReceived: _receivedForContribution(
@@ -3128,10 +3509,105 @@ class _LigaAppState extends State<LigaApp> {
     }
   }
 
+  Widget _financeAccessDeniedPage() => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.admin_panel_settings_outlined,
+              color: _orange,
+              size: 52,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Finanzas solo para administradores',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Solo los administradores de la liga pueden consultar los pagos y movimientos.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _muted),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _shareFinanceBackup() async {
+    try {
+      final payload = await LocalBackup.encodePaymentsEncrypted(
+        records: financeEntries.map((entry) => entry.toJson()).toList(),
+        password: _financePassword,
+      );
+      await _shareProtectedBackupFile('finanzas', payload);
+    } catch (error) {
+      _showBackupError(error);
+    }
+  }
+
+  Future<void> _shareFullBackup() async {
+    try {
+      final payload = await LocalBackup.encodeFullEncrypted(
+        players: players.map((player) => player.toJson()).toList(),
+        games:
+            games
+                .where((game) => game.finished)
+                .map((game) => game.toJson())
+                .toList(),
+        financeEntries: financeEntries.map((entry) => entry.toJson()).toList(),
+        monthlyDues: _monthlyDues,
+        contributionName: _contributionName,
+        password: _financePassword,
+      );
+      await _shareProtectedBackupFile('completo', payload);
+    } catch (error) {
+      _showBackupError(error);
+    }
+  }
+
+  Future<void> _shareProtectedBackupFile(String label, String payload) async {
+    final bytes = Uint8List.fromList(utf8.encode(payload));
+    final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              bytes,
+              name: 'PizarraFe-$label-$timestamp.json',
+              mimeType: 'application/json',
+            ),
+          ],
+          text: 'Respaldo protegido de finanzas de PizarraFe',
+        ),
+      );
+    } catch (error) {
+      _showBackupError(error);
+    }
+  }
+
+  void _showBackupError(Object error) {
+    _messengerKey.currentState?.showSnackBar(
+      SnackBar(
+        content: Text('No se pudo generar o compartir el respaldo: $error'),
+      ),
+    );
+  }
+
   Widget _financePage() {
+    if (!_canWrite) return _financeAccessDeniedPage();
+
     final periodEntries = financeEntries.where(
       (entry) => entry.period == _selectedFinancePeriod,
     );
+    final monthlyMembers =
+        players.where((player) => !player.isVisitor).toList();
     final totalIncome = periodEntries
         .where((entry) => entry.isIncome)
         .fold(0, (total, entry) => total + entry.amount);
@@ -3141,18 +3617,47 @@ class _LigaAppState extends State<LigaApp> {
     final courtPayments = periodEntries
         .where((entry) => entry.isExpense && entry.category == 'maintenance')
         .fold(0, (total, entry) => total + entry.amount);
-    final duesExpected = players.length * _monthlyDues;
-    final duesReceived = players.fold(
+    final duesExpected = monthlyMembers.fold(
       0,
       (total, player) =>
-          total + _receivedForMember(player.id, _selectedFinancePeriod),
+          total +
+          financePeriodCount(player.duesStartPeriod, _selectedFinancePeriod) *
+              _monthlyDues,
+    );
+    final duesReceived = monthlyMembers.fold(
+      0,
+      (total, player) =>
+          total +
+          _receivedForMemberThrough(
+            player.id,
+            player.duesStartPeriod,
+            _selectedFinancePeriod,
+          ),
     );
     final contributionReceived = _receivedForContribution(
       _selectedFinancePeriod,
     );
-    final monthChoices = financePeriodChoices(DateTime.now());
+    final cumulativeBalance = financeEntries.fold(
+      0,
+      (total, entry) =>
+          total +
+          (entry.isIncome
+              ? entry.amount
+              : entry.isExpense
+              ? -entry.amount
+              : 0),
+    );
+    final visitDays = _financeEntriesByDate(
+      periodEntries.where((entry) => entry.kind == 'visits'),
+    );
+    final expenseDays = _financeEntriesByDate(
+      periodEntries.where((entry) => entry.isExpense),
+    );
+    final monthChoices = _availableFinancePeriods;
 
     return ListView(
+      key: const ValueKey('finance-page'),
+      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
       children: [
         Row(
@@ -3163,12 +3668,28 @@ class _LigaAppState extends State<LigaApp> {
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
               ),
             ),
-            if (_canWrite)
-              IconButton(
-                tooltip: 'Configuración de finanzas',
-                onPressed: _editFinanceSettings,
-                icon: const Icon(Icons.settings_outlined),
-              ),
+            PopupMenuButton<String>(
+              tooltip: 'Respaldos protegidos',
+              onSelected: (choice) {
+                if (choice == 'finance') {
+                  _shareFinanceBackup();
+                } else {
+                  _shareFullBackup();
+                }
+              },
+              itemBuilder:
+                  (context) => const [
+                    PopupMenuItem(
+                      value: 'finance',
+                      child: Text('Compartir respaldo financiero'),
+                    ),
+                    PopupMenuItem(
+                      value: 'full',
+                      child: Text('Compartir respaldo completo'),
+                    ),
+                  ],
+              icon: const Icon(Icons.share_outlined),
+            ),
           ],
         ),
         Align(
@@ -3246,12 +3767,18 @@ class _LigaAppState extends State<LigaApp> {
             const SizedBox(width: 8),
             Expanded(
               child: _summaryCard(
-                'BALANCE',
+                'BALANCE DEL MES',
                 formatPesos(totalIncome - totalExpenses),
                 Icons.account_balance_wallet,
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 8),
+        _summaryCard(
+          'FONDO ACUMULADO DE LA LIGA',
+          formatPesos(cumulativeBalance),
+          Icons.savings_outlined,
         ),
         const SizedBox(height: 8),
         _financeHeading('RESUMEN DE PAGOS DEL MES'),
@@ -3277,10 +3804,11 @@ class _LigaAppState extends State<LigaApp> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Cuotas: ${formatPesos(duesReceived)} recibidos de ${formatPesos(duesExpected)} esperados',
+          'Cuotas acumuladas hasta ${financePeriodLabel(_selectedFinancePeriod)}: '
+          '${formatPesos(duesReceived)} recibidos de ${formatPesos(duesExpected)} esperados',
           style: const TextStyle(color: _muted, fontSize: 11),
         ),
-        if (players.isNotEmpty) ...[
+        if (monthlyMembers.isNotEmpty) ...[
           const SizedBox(height: 8),
           Align(
             alignment: Alignment.centerRight,
@@ -3296,7 +3824,7 @@ class _LigaAppState extends State<LigaApp> {
           'CUOTAS MENSUALES · ${formatPesos(_monthlyDues)} POR JUGADOR',
         ),
         const SizedBox(height: 8),
-        if (players.isEmpty)
+        if (monthlyMembers.isEmpty)
           _emptyCard(
             'No hay miembros registrados',
             'Agrega los miembros al plantel para controlar sus cuotas.',
@@ -3309,14 +3837,27 @@ class _LigaAppState extends State<LigaApp> {
             ),
             child: Column(
               children:
-                  players.map((player) {
-                    final received = _receivedForMember(
+                  monthlyMembers.map((player) {
+                    final startedBySelectedPeriod =
+                        player.duesStartPeriod.compareTo(
+                          _selectedFinancePeriod,
+                        ) <=
+                        0;
+                    final expected =
+                        financePeriodCount(
+                          player.duesStartPeriod,
+                          _selectedFinancePeriod,
+                        ) *
+                        _monthlyDues;
+                    final received = _receivedForMemberThrough(
                       player.id,
+                      player.duesStartPeriod,
                       _selectedFinancePeriod,
                     );
-                    final pending = (_monthlyDues - received).clamp(
-                      0,
-                      _monthlyDues,
+                    final pending = (expected - received).clamp(0, expected);
+                    final monthReceived = _receivedForMember(
+                      player.id,
+                      _selectedFinancePeriod,
                     );
                     return ListTile(
                       leading: CircleAvatar(
@@ -3329,10 +3870,13 @@ class _LigaAppState extends State<LigaApp> {
                           color: pending == 0 ? _blue : _orange,
                         ),
                       ),
-                      title: Text(player.name),
+                      title: Text(player.displayName),
                       subtitle: Text(
-                        'Abonado ${formatPesos(received)} de ${formatPesos(_monthlyDues)}'
-                        '${received > _monthlyDues ? ' · Excedente ${formatPesos(received - _monthlyDues)}' : ''}',
+                        startedBySelectedPeriod
+                            ? 'Abonado ${formatPesos(received)} de ${formatPesos(expected)} acumulado'
+                                ' · Este mes ${formatPesos(monthReceived)} de ${formatPesos(_monthlyDues)}'
+                                '${pending == 0 ? ' · Sin deuda' : ' · Debe ${formatPesos(pending)}'}'
+                            : 'Cuotas desde ${financePeriodLabel(player.duesStartPeriod)}',
                         style: const TextStyle(color: _muted, fontSize: 11),
                       ),
                       trailing: Column(
@@ -3340,11 +3884,16 @@ class _LigaAppState extends State<LigaApp> {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(
-                            pending == 0
+                            !startedBySelectedPeriod
+                                ? 'No aplica'
+                                : pending == 0
                                 ? 'Completa'
                                 : 'Debe ${formatPesos(pending)}',
                             style: TextStyle(
-                              color: pending == 0 ? _blue : _orange,
+                              color:
+                                  !startedBySelectedPeriod || pending == 0
+                                      ? _blue
+                                      : _orange,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -3404,18 +3953,63 @@ class _LigaAppState extends State<LigaApp> {
           ),
           const SizedBox(height: 18),
         ],
-        _financeHeading('GASTOS DEL MES'),
+        _financeHeading('REPORTE DE VISITAS POR FECHA'),
         const SizedBox(height: 8),
-        ...(periodEntries.where((entry) => entry.isExpense).isEmpty
+        ...(visitDays.isEmpty
+            ? [
+              _emptyCard(
+                'Sin pagos de visitas',
+                'Los aportes de visitantes aparecerán aquí agrupados por fecha.',
+              ),
+            ]
+            : visitDays.map((day) {
+              final total = day.value.fold(
+                0,
+                (sum, entry) => sum + entry.amount,
+              );
+              final details = day.value
+                  .map(
+                    (entry) =>
+                        '${entry.description.isNotEmpty ? entry.description : entry.memberName ?? 'Visitas'}: '
+                        '${formatPesos(entry.amount)}',
+                  )
+                  .join('\n');
+              return _financeReportCard(
+                date: day.key,
+                detail: '${day.value.length} pago(s)\n$details',
+                amount: total,
+                isExpense: false,
+              );
+            })),
+        const SizedBox(height: 12),
+        _financeHeading('REPORTE DE GASTOS POR FECHA'),
+        const SizedBox(height: 8),
+        ...(expenseDays.isEmpty
             ? [
               _emptyCard(
                 'Sin gastos registrados',
-                'Los gastos generales y el mantenimiento de cancha aparecerán aquí.',
+                'Los gastos generales y de mantenimiento aparecerán aquí por fecha.',
               ),
             ]
-            : periodEntries
-                .where((entry) => entry.isExpense)
-                .map(_financeEntryCard)),
+            : expenseDays.map((day) {
+              final general = day.value
+                  .where((entry) => entry.category != 'maintenance')
+                  .fold(0, (sum, entry) => sum + entry.amount);
+              final maintenance = day.value
+                  .where((entry) => entry.category == 'maintenance')
+                  .fold(0, (sum, entry) => sum + entry.amount);
+              final details = [
+                if (general > 0) 'Gastos generales: ${formatPesos(general)}',
+                if (maintenance > 0)
+                  'Mantenimiento de cancha: ${formatPesos(maintenance)}',
+              ].join('\n');
+              return _financeReportCard(
+                date: day.key,
+                detail: details,
+                amount: general + maintenance,
+                isExpense: true,
+              );
+            })),
         const SizedBox(height: 12),
         _financeHeading('MOVIMIENTOS DEL MES'),
         const SizedBox(height: 8),
@@ -3430,6 +4024,40 @@ class _LigaAppState extends State<LigaApp> {
       ],
     );
   }
+
+  Widget _financeReportCard({
+    required DateTime date,
+    required String detail,
+    required int amount,
+    required bool isExpense,
+  }) => Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    decoration: BoxDecoration(
+      color: _surface,
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: ListTile(
+      leading: CircleAvatar(
+        backgroundColor: (isExpense ? _orange : _blue).withValues(alpha: .16),
+        child: Icon(
+          isExpense ? Icons.north_east : Icons.sports_basketball,
+          color: isExpense ? _orange : _blue,
+        ),
+      ),
+      title: Text(
+        '${date.day.toString().padLeft(2, '0')}/'
+        '${date.month.toString().padLeft(2, '0')}/${date.year}',
+      ),
+      subtitle: Text(detail, style: const TextStyle(color: _muted)),
+      trailing: Text(
+        '${isExpense ? '−' : '+'}${formatPesos(amount)}',
+        style: TextStyle(
+          color: isExpense ? _orange : _blue,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    ),
+  );
 
   Widget _financeHeading(String title) => Text(
     title,
@@ -3446,7 +4074,10 @@ class _LigaAppState extends State<LigaApp> {
     final title = switch (entry.kind) {
       'dues' => 'Cuota · ${entry.memberName ?? 'Miembro'}',
       'pledge' => 'Aporte · ${entry.memberName ?? 'Aporte comprometido'}',
-      'visits' => 'VISITAS',
+      'visits' =>
+        entry.memberName != null && entry.memberName != 'VISITAS'
+            ? 'VISITAS · ${entry.memberName}'
+            : 'VISITAS',
       'expense' =>
         entry.category == 'maintenance'
             ? 'Mantenimiento de cancha'
@@ -3539,86 +4170,89 @@ class _LigaAppState extends State<LigaApp> {
             : game.away;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
+      child: Material(
         color: _surface,
         borderRadius: BorderRadius.circular(18),
-      ),
-      child: Column(
-        children: [
-          Row(
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  game.home,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
-              if (_canWrite)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: () => _deleteGame(game),
-                    icon: const Icon(Icons.delete_outline, size: 17),
-                    label: const Text('Eliminar partido'),
-                    style: TextButton.styleFrom(foregroundColor: _orange),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      game.home,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
-                ),
-              Text(
-                '${game.homeScore}  -  ${game.awayScore}',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
-                ),
+                  if (_canWrite)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => _deleteGame(game),
+                        icon: const Icon(Icons.delete_outline, size: 17),
+                        label: const Text('Eliminar partido'),
+                        style: TextButton.styleFrom(foregroundColor: _orange),
+                      ),
+                    ),
+                  Text(
+                    '${game.homeScore}  -  ${game.awayScore}',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      game.away,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
               ),
-              Expanded(
-                child: Text(
-                  game.away,
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${game.startedAt.day.toString().padLeft(2, '0')}/${game.startedAt.month.toString().padLeft(2, '0')}/${game.startedAt.year} · ${game.mode == 'points' ? 'A ${game.target} puntos' : 'Con tiempo'}',
+                      style: const TextStyle(color: _muted, fontSize: 12),
+                    ),
+                  ),
+                  Text(
+                    winner == 'EMPATE' ? winner : 'GANÓ $winner',
+                    style: TextStyle(
+                      color: winner == 'EMPATE' ? _muted : _orange,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Ver desglose del partido',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
+                children: [
+                  const Divider(height: 12),
+                  _gameRosterSection(game, game.home, game.homePlayers),
+                  const SizedBox(height: 10),
+                  _gameRosterSection(game, game.away, game.awayPlayers),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${game.startedAt.day.toString().padLeft(2, '0')}/${game.startedAt.month.toString().padLeft(2, '0')}/${game.startedAt.year} · ${game.mode == 'points' ? 'A ${game.target} puntos' : 'Con tiempo'}',
-                  style: const TextStyle(color: _muted, fontSize: 12),
-                ),
-              ),
-              Text(
-                winner == 'EMPATE' ? winner : 'GANÓ $winner',
-                style: TextStyle(
-                  color: winner == 'EMPATE' ? _muted : _orange,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: EdgeInsets.zero,
-            title: const Text(
-              'Ver desglose del partido',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-            ),
-            children: [
-              const Divider(height: 12),
-              _gameRosterSection(game, game.home, game.homePlayers),
-              const SizedBox(height: 10),
-              _gameRosterSection(game, game.away, game.awayPlayers),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -3756,9 +4390,16 @@ class _LigaAppState extends State<LigaApp> {
 }
 
 class _AddPlayerSheet extends StatefulWidget {
-  const _AddPlayerSheet({this.initialName, this.editing = false});
+  const _AddPlayerSheet({
+    this.initialName,
+    this.initialNumber,
+    this.initialIsVisitor = false,
+    this.editing = false,
+  });
 
   final String? initialName;
+  final String? initialNumber;
+  final bool initialIsVisitor;
   final bool editing;
 
   @override
@@ -3766,23 +4407,39 @@ class _AddPlayerSheet extends StatefulWidget {
 }
 
 class _AddPlayerSheetState extends State<_AddPlayerSheet> {
-  late final TextEditingController _controller;
+  late final TextEditingController _nameController;
+  late final TextEditingController _numberController;
+  late bool _isVisitor;
+  String? _validationMessage;
 
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: widget.initialName);
+    _nameController = TextEditingController(text: widget.initialName);
+    _numberController = TextEditingController(text: widget.initialNumber);
+    _isVisitor = widget.initialIsVisitor;
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _nameController.dispose();
+    _numberController.dispose();
     super.dispose();
   }
 
   void _save() {
-    final name = _controller.text.trim();
-    if (name.isNotEmpty) Navigator.pop(context, name);
+    final name = _nameController.text.trim();
+    final number = _numberController.text.trim();
+    if (name.isEmpty || number.isEmpty) {
+      setState(() {
+        _validationMessage =
+            name.isEmpty
+                ? 'Escribe el nombre del jugador.'
+                : 'Escribe el número del jugador.';
+      });
+      return;
+    }
+    Navigator.pop(context, (name: name, number: number, isVisitor: _isVisitor));
   }
 
   @override
@@ -3805,7 +4462,7 @@ class _AddPlayerSheetState extends State<_AddPlayerSheet> {
             ),
             const SizedBox(height: 14),
             TextField(
-              controller: _controller,
+              controller: _nameController,
               autofocus: true,
               textCapitalization: TextCapitalization.words,
               decoration: const InputDecoration(
@@ -3814,7 +4471,40 @@ class _AddPlayerSheetState extends State<_AddPlayerSheet> {
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.person_outline),
               ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _numberController,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onChanged:
+                  (_) => setState(() {
+                    _validationMessage = null;
+                  }),
+              decoration: const InputDecoration(
+                labelText: 'Número del jugador',
+                hintText: 'Ej. 23',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.tag),
+              ),
               onSubmitted: (_) => _save(),
+            ),
+            if (_validationMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _validationMessage!,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _isVisitor,
+              onChanged: (value) => setState(() => _isVisitor = value ?? false),
+              title: const Text('Jugador visitante'),
+              subtitle: const Text(
+                'No aparecerá en la nómina de cuotas mensuales.',
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
             ),
             const SizedBox(height: 14),
             Row(
@@ -3854,6 +4544,7 @@ class _FinanceEntrySheet extends StatefulWidget {
     required this.players,
     required this.monthlyDues,
     required this.period,
+    required this.periods,
     required this.financeEntries,
     required this.contributionName,
     required this.contributionReceived,
@@ -3863,6 +4554,7 @@ class _FinanceEntrySheet extends StatefulWidget {
   final List<Player> players;
   final int monthlyDues;
   final String period;
+  final List<String> periods;
   final List<FinanceEntry> financeEntries;
   final String contributionName;
   final int contributionReceived;
@@ -3875,6 +4567,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
   final _amountController = TextEditingController();
   final _descriptionController = TextEditingController();
   String? _memberId;
+  String? _visitorId;
   late String _period;
   String _expenseCategory = 'general';
   String _paymentMethod = 'cash';
@@ -3906,7 +4599,8 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
 
   String? _firstMemberWithBalance(String period) {
     for (final player in widget.players) {
-      if (_receivedForMember(player.id, period) < widget.monthlyDues) {
+      if (player.duesStartPeriod.compareTo(period) <= 0 &&
+          _receivedForMember(player.id, period) < widget.monthlyDues) {
         return player.id;
       }
     }
@@ -3914,13 +4608,18 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
   }
 
   List<String> get _availablePeriods {
-    final parts = _period.split('-');
-    final year = int.tryParse(parts[0]);
-    final month = int.tryParse(parts[1]);
-    if (year == null || month == null || month < 1 || month > 12) {
-      return [widget.period];
-    }
-    return financePeriodChoices(DateTime(year, month));
+    final selectedMember = widget.players.where(
+      (player) => player.id == _memberId,
+    );
+    final startPeriod =
+        selectedMember.isEmpty
+            ? widget.periods.first
+            : selectedMember.first.duesStartPeriod;
+    final periods =
+        widget.periods
+            .where((period) => period.compareTo(startPeriod) >= 0)
+            .toList();
+    return periods.isEmpty ? [widget.period] : periods;
   }
 
   int? get _remaining {
@@ -3979,7 +4678,11 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
       return;
     }
     final member = widget.players.where((player) => player.id == _memberId);
+    final visitor = widget.players.where(
+      (player) => player.id == _visitorId && player.isVisitor,
+    );
     final memberName = member.isEmpty ? null : member.first.name;
+    final visitorName = visitor.isEmpty ? null : visitor.first.name;
     final entry = FinanceEntry(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       kind: widget.kind,
@@ -4004,6 +4707,8 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
               ? _memberId
               : widget.kind == 'pledge'
               ? _leagueContributionId
+              : widget.kind == 'visits'
+              ? _visitorId
               : null,
       memberName:
           widget.kind == 'dues'
@@ -4011,7 +4716,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
               : widget.kind == 'pledge'
               ? widget.contributionName
               : widget.kind == 'visits'
-              ? 'VISITAS'
+              ? visitorName ?? 'VISITAS'
               : null,
     );
     Navigator.pop(context, entry);
@@ -4043,7 +4748,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
             const SizedBox(height: 14),
             if (widget.kind == 'dues') ...[
               DropdownButtonFormField<String>(
-                value: _memberId,
+                initialValue: _memberId,
                 isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Miembro',
@@ -4055,8 +4760,10 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
                           (player) => DropdownMenuItem(
                             value: player.id,
                             enabled:
+                                player.duesStartPeriod.compareTo(_period) <=
+                                    0 &&
                                 _receivedForMember(player.id, _period) <
-                                widget.monthlyDues,
+                                    widget.monthlyDues,
                             child: Text(
                               '${player.name} · pendiente ${formatPesos((widget.monthlyDues - _receivedForMember(player.id, _period)).clamp(0, widget.monthlyDues))}',
                               overflow: TextOverflow.ellipsis,
@@ -4067,12 +4774,29 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
                 onChanged:
                     (id) => setState(() {
                       _memberId = id;
+                      final selectedMember = widget.players.where(
+                        (player) => player.id == id,
+                      );
+                      if (selectedMember.isNotEmpty &&
+                          _period.compareTo(
+                                selectedMember.first.duesStartPeriod,
+                              ) <
+                              0) {
+                        _period = widget.periods.firstWhere(
+                          (period) =>
+                              period.compareTo(
+                                selectedMember.first.duesStartPeriod,
+                              ) >=
+                              0,
+                          orElse: () => widget.period,
+                        );
+                      }
                       _error = null;
                     }),
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                value: _period,
+                initialValue: _period,
                 isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Mes que se está pagando',
@@ -4103,7 +4827,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                value: _paymentMethod,
+                initialValue: _paymentMethod,
                 decoration: const InputDecoration(
                   labelText: 'Método de pago',
                   border: OutlineInputBorder(),
@@ -4140,6 +4864,32 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
                 style: TextStyle(color: _muted, fontSize: 12),
               ),
               const SizedBox(height: 12),
+              if (widget.players.any((player) => player.isVisitor)) ...[
+                DropdownButtonFormField<String?>(
+                  initialValue: _visitorId,
+                  hint: const Text('Sin jugador asignado'),
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Jugador visitante (opcional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Sin jugador asignado'),
+                    ),
+                    for (final player in widget.players.where(
+                      (player) => player.isVisitor,
+                    ))
+                      DropdownMenuItem<String?>(
+                        value: player.id,
+                        child: Text(player.displayName),
+                      ),
+                  ],
+                  onChanged: (id) => setState(() => _visitorId = id),
+                ),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 controller: _descriptionController,
                 textCapitalization: TextCapitalization.sentences,
@@ -4150,7 +4900,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                value: _paymentMethod,
+                initialValue: _paymentMethod,
                 decoration: const InputDecoration(
                   labelText: 'Método de pago',
                   border: OutlineInputBorder(),
@@ -4169,7 +4919,7 @@ class _FinanceEntrySheetState extends State<_FinanceEntrySheet> {
             ],
             if (widget.kind == 'expense') ...[
               DropdownButtonFormField<String>(
-                value: _expenseCategory,
+                initialValue: _expenseCategory,
                 decoration: const InputDecoration(
                   labelText: 'Tipo de gasto',
                   border: OutlineInputBorder(),
@@ -4533,12 +5283,20 @@ class _CompareViewState extends State<_CompareView> {
   String _rankingStat = 'points';
   String _statisticsPeriod = 'always';
   DateTime _statisticsDate = DateTime.now();
+  DateTime _rankingRangeStart = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+  );
+  DateTime _rankingRangeEnd = DateTime.now();
+  String? _selectedGameId;
+  String? _selectedStatsPlayer;
   String _performancePeriod = 'month';
   String? _performanceGameId;
   int _section = 0;
 
   static const _rankingCategories = [
     'points',
+    'pointsPerGame',
     'rebounds',
     'assists',
     'threes',
@@ -4555,12 +5313,14 @@ class _CompareViewState extends State<_CompareView> {
   void initState() {
     super.initState();
     _syncPlayers();
+    _syncSelectedGame();
   }
 
   @override
   void didUpdateWidget(covariant _CompareView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncPlayers();
+    _syncSelectedGame();
   }
 
   void _syncPlayers() {
@@ -4573,6 +5333,24 @@ class _CompareViewState extends State<_CompareView> {
     }
     if (!ids.contains(_teammatePlayer)) {
       _teammatePlayer = firstPlayerId;
+    }
+    if (!ids.contains(_selectedStatsPlayer)) {
+      _selectedStatsPlayer = firstPlayerId;
+    }
+  }
+
+  List<Game> get _finishedGames {
+    final finished = widget.games.where((game) => game.finished).toList();
+    finished.sort(
+      (first, second) => second.startedAt.compareTo(first.startedAt),
+    );
+    return finished;
+  }
+
+  void _syncSelectedGame() {
+    final finished = _finishedGames;
+    if (!finished.any((game) => game.id == _selectedGameId)) {
+      _selectedGameId = finished.isEmpty ? null : finished.first.id;
     }
   }
 
@@ -4674,15 +5452,23 @@ class _CompareViewState extends State<_CompareView> {
   );
 
   Widget _rankingScreen() {
-    final filteredGames = _gamesForPeriod(_statisticsPeriod, _statisticsDate);
+    final filteredGames = _rankingGames();
+    final totalsByPlayer = {
+      for (final player in widget.players)
+        player.id: _totalsForGames(player.id, filteredGames),
+    };
     final ranked = [...widget.players]..sort((a, b) {
-      final difference =
-          _rankingValue(_totalsForGames(b.id, filteredGames), _rankingStat) -
-          _rankingValue(_totalsForGames(a.id, filteredGames), _rankingStat);
-      return difference != 0
-          ? difference
+      final value = _rankingSortValue(
+        totalsByPlayer[b.id]!,
+        _rankingStat,
+      ).compareTo(_rankingSortValue(totalsByPlayer[a.id]!, _rankingStat));
+      return value != 0
+          ? value
           : a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
+    final statsPlayer = widget.players.where(
+      (player) => player.id == _selectedStatsPlayer,
+    );
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
       children: [
@@ -4692,29 +5478,43 @@ class _CompareViewState extends State<_CompareView> {
         ),
         const SizedBox(height: 4),
         const Text(
-          'Consulta a todos los jugadores, del mayor al menor.',
+          'Consulta totales, promedios y posiciones por periodo.',
           style: TextStyle(color: _muted),
         ),
         const SizedBox(height: 14),
-        _periodSelector(
-          value: _statisticsPeriod,
-          options: const {
-            'always': 'Siempre',
-            'day': 'Día',
-            'week': 'Semana',
-            'month': 'Mes',
-          },
-          onChanged: (value) => setState(() => _statisticsPeriod = value),
-        ),
-        if (_statisticsPeriod != 'always') ...[
-          const SizedBox(height: 8),
-          _dateSelector(_statisticsPeriod, _statisticsDate, (date) {
-            setState(() => _statisticsDate = date);
-          }),
+        _rankingPeriodFilter(),
+        const SizedBox(height: 12),
+        if (widget.players.isNotEmpty)
+          DropdownButtonFormField<String>(
+            initialValue: _selectedStatsPlayer,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Jugador',
+              border: OutlineInputBorder(),
+              prefixIcon: Icon(Icons.person_outline),
+            ),
+            items:
+                widget.players
+                    .map(
+                      (player) => DropdownMenuItem(
+                        value: player.id,
+                        child: Text(player.name),
+                      ),
+                    )
+                    .toList(),
+            onChanged: (value) {
+              if (value != null) {
+                setState(() => _selectedStatsPlayer = value);
+              }
+            },
+          ),
+        if (statsPlayer.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _playerStatisticsCard(totalsByPlayer[statsPlayer.first.id]!),
         ],
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
-          value: _rankingStat,
+          initialValue: _rankingStat,
           isExpanded: true,
           decoration: const InputDecoration(
             labelText: 'Categoría estadística',
@@ -4743,7 +5543,8 @@ class _CompareViewState extends State<_CompareView> {
           child: Column(
             children:
                 ranked.asMap().entries.map((entry) {
-                  final total = _totalsForGames(entry.value.id, filteredGames);
+                  final total = totalsByPlayer[entry.value.id]!;
+                  final byAverage = _rankingStat == 'pointsPerGame';
                   return ListTile(
                     leading: CircleAvatar(
                       backgroundColor:
@@ -4763,13 +5564,27 @@ class _CompareViewState extends State<_CompareView> {
                       '${total.games} partidos · ${total.wins} ganados · ${total.losses} perdidos',
                       style: const TextStyle(color: _muted, fontSize: 11),
                     ),
-                    trailing: Text(
-                      '${_rankingValue(total, _rankingStat)}',
-                      style: const TextStyle(
-                        color: _orange,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                      ),
+                    trailing: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          byAverage
+                              ? _formatAverage(_averageValue(total, 'points'))
+                              : '${_rankingValue(total, _rankingStat)}',
+                          style: const TextStyle(
+                            color: _orange,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Text(
+                          byAverage
+                              ? '${total.points} PTS · ${total.games} PJ'
+                              : '${_formatAverage(_averageValue(total, _rankingStat))} prom./PJ',
+                          style: const TextStyle(color: _muted, fontSize: 10),
+                        ),
+                      ],
                     ),
                   );
                 }).toList(),
@@ -4787,6 +5602,271 @@ class _CompareViewState extends State<_CompareView> {
       ],
     );
   }
+
+  Widget _rankingPeriodFilter() {
+    final finished = _finishedGames;
+    return Column(
+      children: [
+        _periodSelector(
+          value: _statisticsPeriod,
+          options: const {
+            'always': 'Siempre',
+            'day': 'Día',
+            'week': 'Semana',
+            'month': 'Mes',
+            'range': 'Intervalo de fechas',
+            'game': 'Partido específico',
+          },
+          onChanged: (value) => setState(() => _statisticsPeriod = value),
+        ),
+        if (_statisticsPeriod == 'day' ||
+            _statisticsPeriod == 'week' ||
+            _statisticsPeriod == 'month' ||
+            _statisticsPeriod == 'range') ...[
+          const SizedBox(height: 8),
+          if (_statisticsPeriod == 'range')
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _selectRankingRangeDate(start: true),
+                    icon: const Icon(Icons.calendar_month),
+                    label: Text('Desde ${_formatDate(_rankingRangeStart)}'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _selectRankingRangeDate(start: false),
+                    icon: const Icon(Icons.event),
+                    label: Text('Hasta ${_formatDate(_rankingRangeEnd)}'),
+                  ),
+                ),
+              ],
+            )
+          else
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _selectRankingDate,
+                icon: const Icon(Icons.calendar_month),
+                label: Text(_formatDate(_statisticsDate)),
+              ),
+            ),
+        ],
+        if (_statisticsPeriod == 'game') ...[
+          const SizedBox(height: 8),
+          if (finished.isEmpty)
+            const Text(
+              'No hay partidos finalizados para seleccionar.',
+              style: TextStyle(color: _muted),
+            )
+          else
+            DropdownButtonFormField<String>(
+              initialValue: _selectedGameId,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Partido',
+                border: OutlineInputBorder(),
+              ),
+              items:
+                  finished
+                      .map(
+                        (game) => DropdownMenuItem(
+                          value: game.id,
+                          child: Text(
+                            '${_formatDate(game.startedAt.toLocal())} · '
+                            '${game.home} ${game.homeScore} - '
+                            '${game.awayScore} ${game.away}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+              onChanged: (value) => setState(() => _selectedGameId = value),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _selectRankingDate() async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: _statisticsDate,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+    );
+    if (selected == null) return;
+    setState(
+      () =>
+          _statisticsDate = DateTime(
+            selected.year,
+            selected.month,
+            selected.day,
+          ),
+    );
+  }
+
+  Future<void> _selectRankingRangeDate({required bool start}) async {
+    final current = start ? _rankingRangeStart : _rankingRangeEnd;
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: current,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+    );
+    if (selected == null) return;
+    final date = DateTime(selected.year, selected.month, selected.day);
+    setState(() {
+      if (start) {
+        _rankingRangeStart = date;
+        if (_rankingRangeEnd.isBefore(date)) _rankingRangeEnd = date;
+      } else {
+        _rankingRangeEnd = date;
+        if (_rankingRangeStart.isAfter(date)) _rankingRangeStart = date;
+      }
+    });
+  }
+
+  List<Game> _rankingGames() {
+    final finished = _finishedGames;
+    switch (_statisticsPeriod) {
+      case 'day':
+        return finished
+            .where(
+              (game) => _isSameDay(game.startedAt.toLocal(), _statisticsDate),
+            )
+            .toList();
+      case 'week':
+        final start = DateTime(
+          _statisticsDate.year,
+          _statisticsDate.month,
+          _statisticsDate.day - (_statisticsDate.weekday - DateTime.monday),
+        );
+        final end = start.add(const Duration(days: 7));
+        return finished.where((game) {
+          final date = game.startedAt.toLocal();
+          return !date.isBefore(start) && date.isBefore(end);
+        }).toList();
+      case 'month':
+        return finished.where((game) {
+          final date = game.startedAt.toLocal();
+          return date.year == _statisticsDate.year &&
+              date.month == _statisticsDate.month;
+        }).toList();
+      case 'range':
+        final start = DateTime(
+          _rankingRangeStart.year,
+          _rankingRangeStart.month,
+          _rankingRangeStart.day,
+        );
+        final end = DateTime(
+          _rankingRangeEnd.year,
+          _rankingRangeEnd.month,
+          _rankingRangeEnd.day + 1,
+        );
+        return finished.where((game) {
+          final date = game.startedAt.toLocal();
+          return !date.isBefore(start) && date.isBefore(end);
+        }).toList();
+      case 'game':
+        return finished.where((game) => game.id == _selectedGameId).toList();
+      default:
+        return finished;
+    }
+  }
+
+  Widget _playerStatisticsCard(PlayerTotals totals) {
+    final stats = [
+      MapEntry('Puntos', totals.points),
+      MapEntry('Rebotes', totals.rebounds),
+      MapEntry('Asistencias', totals.assists),
+      MapEntry('Triples', totals.threes),
+      MapEntry('Robos', totals.steals),
+      MapEntry('Balones perdidos', totals.turnovers),
+      MapEntry('Tapas', totals.blocks),
+      MapEntry('Faltas personales', totals.personalFouls),
+      MapEntry('Partidos ganados', totals.wins),
+      MapEntry('Partidos perdidos', totals.losses),
+    ];
+    return Material(
+      color: _surface,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        title: Text(
+          'ESTADÍSTICAS INDIVIDUALES',
+          style: const TextStyle(
+            color: _orange,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        subtitle: Text(
+          '${totals.games} ${totals.games == 1 ? 'partido jugado' : 'partidos jugados'}',
+          style: const TextStyle(color: _muted, fontSize: 12),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Expanded(child: Text('ESTADÍSTICA')),
+                  SizedBox(
+                    width: 58,
+                    child: Text('TOTAL', textAlign: TextAlign.end),
+                  ),
+                  SizedBox(
+                    width: 80,
+                    child: Text('PROM./PJ', textAlign: TextAlign.end),
+                  ),
+                ],
+              ),
+              const Divider(height: 12),
+              ...stats.map(
+                (stat) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(stat.key)),
+                      SizedBox(
+                        width: 58,
+                        child: Text('${stat.value}', textAlign: TextAlign.end),
+                      ),
+                      SizedBox(
+                        width: 80,
+                        child: Text(
+                          _formatAverage(
+                            totals.games == 0 ? 0 : stat.value / totals.games,
+                          ),
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(color: _muted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  double _rankingSortValue(PlayerTotals totals, String category) =>
+      category == 'pointsPerGame'
+          ? _averageValue(totals, 'points')
+          : _rankingValue(totals, category).toDouble();
+
+  double _averageValue(PlayerTotals totals, String category) =>
+      totals.games == 0 ? 0 : _rankingValue(totals, category) / totals.games;
+
+  String _formatAverage(double value) => value.toStringAsFixed(1);
 
   Widget _bestPlayerScreen() {
     final filteredGames = _performanceGames();
@@ -4847,7 +5927,7 @@ class _CompareViewState extends State<_CompareView> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: DropdownButtonFormField<String>(
-              value: selectedGameId,
+              initialValue: selectedGameId,
               isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'Partido',
@@ -4942,7 +6022,7 @@ class _CompareViewState extends State<_CompareView> {
     required Map<String, String> options,
     required ValueChanged<String> onChanged,
   }) => DropdownButtonFormField<String>(
-    value: value,
+    initialValue: value,
     isExpanded: true,
     decoration: const InputDecoration(
       labelText: 'Período',
@@ -5248,6 +6328,7 @@ class _CompareViewState extends State<_CompareView> {
 
   int _rankingValue(PlayerTotals totals, String category) => switch (category) {
     'points' => totals.points,
+    'pointsPerGame' => totals.points,
     'rebounds' => totals.rebounds,
     'assists' => totals.assists,
     'threes' => totals.threes,
@@ -5263,6 +6344,7 @@ class _CompareViewState extends State<_CompareView> {
 
   String _rankingLabel(String category) => switch (category) {
     'points' => 'Puntos',
+    'pointsPerGame' => 'Promedio por Partidos',
     'rebounds' => 'Rebotes',
     'assists' => 'Asistencias',
     'threes' => 'Triples',
@@ -5281,7 +6363,8 @@ class _CompareViewState extends State<_CompareView> {
     String? value,
     ValueChanged<String?> changed,
   ) => DropdownButtonFormField<String>(
-    value: widget.players.any((player) => player.id == value) ? value : null,
+    initialValue:
+        widget.players.any((player) => player.id == value) ? value : null,
     isExpanded: true,
     decoration: InputDecoration(
       labelText: label,
@@ -5445,9 +6528,10 @@ class _CompareViewState extends State<_CompareView> {
 }
 
 class _AuthPage extends StatefulWidget {
-  const _AuthPage({required this.backend});
+  const _AuthPage({required this.backend, this.onExit});
 
   final LeagueBackend backend;
+  final VoidCallback? onExit;
 
   @override
   State<_AuthPage> createState() => _AuthPageState();
@@ -5498,6 +6582,16 @@ class _AuthPageState extends State<_AuthPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    appBar:
+        widget.onExit == null
+            ? null
+            : AppBar(
+              leading: IconButton(
+                tooltip: 'Volver a selección',
+                onPressed: widget.onExit,
+                icon: const Icon(Icons.arrow_back),
+              ),
+            ),
     body: SafeArea(
       child: Center(
         child: SingleChildScrollView(

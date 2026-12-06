@@ -1,6 +1,6 @@
 # Pizarra Liga
 
-Aplicacion Flutter para Android para registrar partidos 5 contra 5 y consultar en vivo los resultados y estadisticas de la liga. El nombre visible es **PizarraFe**.
+Aplicacion Flutter para Android y web con dos espacios separados: ligas y torneos. La modalidad de liga conserva sus datos sincronizados con Firebase; los torneos se guardan por separado en el dispositivo. El nombre visible es **PizarraFe**.
 
 ## Funciones
 
@@ -9,7 +9,8 @@ Aplicacion Flutter para Android para registrar partidos 5 contra 5 y consultar e
 - Botones rapidos para anotar AST, REB, ROB, TO, BLK y FP por equipo, con seleccion del jugador; los controles individuales siguen disponibles para corregir estadisticas.
 - Sustituciones durante el partido: el marcador se conserva, cada jugador mantiene sus propias estadisticas y el resultado de ganado/perdido se asigna a quienes terminan jugando.
 - Aviso de faltas colectivas desde el limite configurado por liga (8 por defecto), incluyendo la falta que alcanza el limite y cada falta personal posterior.
-- Filtros de estadisticas por dia, semana, mes y siempre; ranking de mejor jugador por partido o periodo con el indice PTS + REB + AST + ROB + BLK - TO.
+- Contador visible de faltas colectivas durante el partido, con aviso visual al acercarse al limite y al entrar en tiros libres.
+- Estadisticas individuales filtrables por partido, dia, semana, mes o intervalo de fechas; cada categoria muestra total y promedio por partido. El ranking incluye puntos por partido.
 - Opcion para finalizar y guardar un partido o salir descartandolo sin guardar el resultado ni las estadisticas.
 - Plantel, historial, rankings completos, comparacion cara a cara y resultados por companero.
 - Administradores pueden editar el nombre de un jugador; el ID y las estadisticas historicas se conservan.
@@ -24,6 +25,8 @@ Aplicacion Flutter para Android para registrar partidos 5 contra 5 y consultar e
 - Invitaciones de un solo uso para entrar a una liga; solo `rreyes` puede crear ligas e invitar administradores.
 - Firestore para sincronizar los datos por liga entre dispositivos.
 - Roles independientes por liga: propietario global (`rreyes`), administrador y lector.
+- Modo de torneos independiente: equipos y jugadores editables, plantillas configurables, calendario regular, posiciones con juegos de diferencia, playoffs y final.
+- Partidos de torneo con periodos y prorroga configurables, faltas colectivas por periodo, limite de faltas personales, expulsion por dos tecnicas y anotacion de estadisticas despues de terminar el tiempo hasta finalizar manualmente.
 
 ## Vincular el proyecto Firebase `pizarraliga`
 
@@ -65,7 +68,7 @@ flutter run
 flutter build apk
 ```
 
-Para compartir el APK con datos en la nube, primero completa los pasos de vinculacion de Firebase y vuelve a compilar. Nunca guardes contrasenas de usuarios en el codigo fuente. La app requiere Android 7.0 (API 24) o posterior por el SDK actual de Firebase Authentication.
+Para compartir el APK con datos en la nube, primero completa los pasos de vinculacion de Firebase y vuelve a compilar. El proyecto Android usa Gradle 9.3.1, Android Gradle Plugin 9.1.1 y NDK 28.2.13676358 para ser compatible con el SDK Flutter actual. Nunca guardes contrasenas de usuarios en el codigo fuente. La app requiere Android 7.0 (API 24) o posterior por el SDK actual de Firebase Authentication.
 
 ## Compilar la version web para iPhone, iPad y navegadores
 
